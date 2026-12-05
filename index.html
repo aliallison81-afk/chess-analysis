@@ -126,7 +126,7 @@
       'Missed Win': '#ba68c8'
     };
 
-    const ENGINE_BASE = 'https://github.com/nmrugg/stockfish.js/releases/download/v19.0.1/';
+    const ENGINE_BASE = new URL('./', location.href).href;
 
     const ENGINES = {
       sf19: {
