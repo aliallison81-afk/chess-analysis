@@ -125,12 +125,13 @@
     // ---------- Board ----------
     const board = Chessboard('board', {
       position: 'start',
+      pieceTheme: 'https://chessboardjs.com/img/chesspieces/wikipedia/{piece}.png',
       draggable: true,
       dropOffBoard: 'snapback',
       moveSpeed: 200,
       snapSpeed: 100,
       snapbackSpeed: 300,
-      onDragStart: function (source, piece) {
+      onDrag: function (source, piece) {
         const game = new Chess(currentFen());
         // Only the side to move can pick up a piece, and nothing moves after the game ends.
         if (game.game_over() || piece.charAt(0) !== game.turn()) return false;
@@ -203,7 +204,7 @@
       }
     }
 
-    // Start the next search in the queue, if the engine is free.
+    //  the next search in the queue, if the engine is free.
     function pump() {
       if (!engineReady || searchingFen !== null || queue.length === 0) return;
 
@@ -367,7 +368,7 @@
       box.textContent = '';
 
       if (sanList.length === 0) {
-        box.textContent = 'No moves yet. Drag a piece to start.';
+        box.textContent = 'No moves yet. Drag a piece to .';
         return;
       }
 
