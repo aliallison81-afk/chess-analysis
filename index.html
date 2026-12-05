@@ -180,7 +180,7 @@
     const LOAD_TIMEOUT_MS = 60000;
 
     // Every arrow gets this same width and opacity. Only the color changes.
-    const ARROW_WIDTH_FACTOR = 0.1;  // fraction of a square
+    const ARROW_WIDTH_FACTOR = 0.18;  // fraction of a square
     const ARROW_OPACITY = 0.9;
 
     // ---------- State ----------
@@ -582,7 +582,7 @@
       const width = sq * ARROW_WIDTH_FACTOR;
 
       // Stop short of the square centers so the arrow doesn't cover the pieces.
-      const start = { x: a.x + ux * sq * 0.3, y: a.y + uy * sq * 0.3 };
+     const start = { x: a.x, y: a.y };
       const tip = { x: b.x - ux * sq * 0.3, y: b.y - uy * sq * 0.3 };
       const headLen = sq * 0.3;
       const headW = width * 1.6;
