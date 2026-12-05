@@ -102,14 +102,15 @@
       Excellent: '#81c784',
       Great: '#4caf50',
       Good: '#aed581',
-      Mid: '#fff176',
-      Bad: '#ffb74d',
-      Blunder: '#e57373'
+      Inaccuracy: '#fff176',
+      Mistake: '#ffb74d',
+      Blunder: '#e57373',
+      'Missed Win': '#ba68c8'
     };
 
     const STOCKFISH_URL = 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js';
     const DEPTH = 12;     // lower = faster, especially on a phone
-    const NUM_LINES = 5;  // how many candidate moves to show
+    const NUM_LINES = 8;  // how many candidate moves to show
 
     // ---------- State ----------
     let sanList = [];     // every move played so far, in order
@@ -131,7 +132,7 @@
       moveSpeed: 200,
       snapSpeed: 100,
       snapbackSpeed: 300,
-      onDrag: function (source, piece) {
+      onDragStart: function (source, piece) {
         const game = new Chess(currentFen());
         // Only the side to move can pick up a piece, and nothing moves after the game ends.
         if (game.game_over() || piece.charAt(0) !== game.turn()) return false;
@@ -204,7 +205,7 @@
       }
     }
 
-    //  the next search in the queue, if the engine is free.
+    // Start the next search in the queue, if the engine is free.
     function pump() {
       if (!engineReady || searchingFen !== null || queue.length === 0) return;
 
@@ -269,9 +270,17 @@
       if (loss <= 10) return 'Excellent';
       if (loss <= 25) return 'Great';
       if (loss <= 50) return 'Good';
-      if (loss <= 100) return 'Mid';
-      if (loss <= 200) return 'Bad';
+      if (loss <= 100) return 'Inaccuracy';
+      if (loss <= 200) return 'Mistake';
       return 'Blunder';
+    }
+
+    // Label one of the engine's suggested options (not a move that was played).
+    function candidateLabel(line, bestCp, isBest) {
+      if (isBest) return 'Best';
+      const cp = toCp(line.score);
+      if (bestCp >= 300 && cp < 150) return 'Missed Win';
+      return classify(Math.max(0, bestCp - cp), false);
     }
 
     // Label a move that was actually played, by comparing the position before and after it.
@@ -294,8 +303,11 @@
       }
 
       const bestCp = toCp(before[0].score);
+      const isBest = before[0].uci === uci;
+      if (!isBest && bestCp >= 300 && moverAfter < 150) return 'Missed Win';
+
       const loss = Math.max(0, bestCp - moverAfter);
-      return classify(loss, before[0].uci === uci);
+      return classify(loss, isBest);
     }
 
     // ---------- Move helpers ----------
@@ -368,7 +380,7 @@
       box.textContent = '';
 
       if (sanList.length === 0) {
-        box.textContent = 'No moves yet. Drag a piece to .';
+        box.textContent = 'No moves yet. Drag a piece to start.';
         return;
       }
 
@@ -433,7 +445,7 @@
         const move = new Chess(fen).move(moveObj(line.uci));
         if (!move) return;
         const loss = Math.max(0, bestCp - toCp(line.score));
-        const label = i === 0 ? 'Best' : classify(loss, false);
+        const label = candidateLabel(line, bestCp, i === 0);
         box.appendChild(makeCandidateRow(i + 1, move.san, line, label, loss));
       });
     }
