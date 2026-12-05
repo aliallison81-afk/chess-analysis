@@ -29,6 +29,16 @@
       color: #eee;
       cursor: pointer;
     }
+    .enginepick { width: min(420px, 92vw); font-size: 14px; }
+    .enginepick select {
+      padding: 6px;
+      font-size: 14px;
+      background: #2b2b2b;
+      color: #eee;
+      border: 1px solid #555;
+      border-radius: 6px;
+      width: 100%;
+    }
     .evalwrap { width: min(420px, 92vw); }
     #evalText { font-weight: bold; font-size: 17px; min-height: 22px; }
     #evalBarOuter { height: 10px; background: #444; border-radius: 5px; overflow: hidden; }
@@ -60,11 +70,19 @@
     .ply { cursor: pointer; padding: 1px 3px; border-radius: 4px; }
     .ply.current { background: #444; }
     .ply.future { opacity: 0.45; }
-    #status { color: #888; font-size: 13px; min-height: 18px; }
+    #status { color: #888; font-size: 13px; min-height: 18px; text-align: center; }
   </style>
 </head>
 <body>
   <h2>Chess Analysis</h2>
+
+  <div class="enginepick">
+    <label for="engine">Engine:</label>
+    <select id="engine">
+      <option value="sf19">Stockfish 19 (strongest)</option>
+      <option value="sf10">Stockfish 10 (weaker, fastest load)</option>
+    </select>
+  </div>
 
   <div id="board"></div>
 
@@ -108,9 +126,23 @@
       'Missed Win': '#ba68c8'
     };
 
-    const STOCKFISH_URL = 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js';
+    const ENGINE_BASE = 'https://github.com/nmrugg/stockfish.js/releases/download/v19.0.1/';
+
+    const ENGINES = {
+      sf19: {
+        url: ENGINE_BASE + 'stockfish-19-lite-single.js',
+        // Tells the engine where to find its .wasm file, since it runs from a blob.
+        prelude: 'var Module = { locateFile: function (p) { return ' + JSON.stringify(ENGINE_BASE) + ' + p; } };\n'
+      },
+      sf10: {
+        url: 'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js',
+        prelude: ''
+      }
+    };
+
     const DEPTH = 12;     // lower = faster, especially on a phone
     const NUM_LINES = 8;  // how many candidate moves to show
+    const LOAD_TIMEOUT_MS = 20000;
 
     // ---------- State ----------
     let sanList = [];     // every move played so far, in order
@@ -122,6 +154,7 @@
     let found = {};       // engine lines for the search in progress
     let engine = null;
     let engineReady = false;
+    let loadToken = 0;    // changes each time an engine is loaded, so old loads get ignored
 
     // ---------- Board ----------
     const board = Chessboard('board', {
@@ -142,21 +175,70 @@
       }
     });
 
-    // ---------- Stockfish ----------
+    // ---------- Engine loading ----------
     // Browsers block a Worker loaded straight from another site,
     // so we download the engine code and run it from a local blob.
-    fetch(STOCKFISH_URL)
-      .then(function (r) { return r.text(); })
-      .then(function (src) {
-        engine = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-        engine.onmessage = onEngineMessage;
-        engine.postMessage('uci');
-        engine.postMessage('setoption name MultiPV value ' + NUM_LINES);
-        engine.postMessage('isready');
-      })
-      .catch(function () {
-        document.getElementById('evalText').textContent = 'Engine failed to load. Check your internet connection.';
-      });
+    function loadEngine(key) {
+      const token = ++loadToken;
+
+      if (engine) {
+        engine.terminate();
+        engine = null;
+      }
+      engineReady = false;
+      searchingFen = null;
+      queue = [];
+      cache = {};
+      found = {};
+
+      document.getElementById('evalText').textContent = 'Loading engine...';
+
+      const info = ENGINES[key];
+      const timer = setTimeout(function () {
+        if (token === loadToken && !engineReady) fallback(key, token);
+      }, LOAD_TIMEOUT_MS);
+
+      fetch(info.url)
+        .then(function (r) {
+          if (!r.ok) throw new Error('download failed');
+          return r.text();
+        })
+        .then(function (src) {
+          if (token !== loadToken) return;
+          const blob = new Blob([info.prelude + src], { type: 'text/javascript' });
+          const worker = new Worker(URL.createObjectURL(blob));
+          worker.onmessage = onEngineMessage;
+          worker.onerror = function () { clearTimeout(timer); fallback(key, token); };
+          engine = worker;
+          worker.postMessage('uci');
+          worker.postMessage('setoption name MultiPV value ' + NUM_LINES);
+          worker.postMessage('isready');
+        })
+        .catch(function () {
+          clearTimeout(timer);
+          fallback(key, token);
+        });
+    }
+
+    // If the newer engine fails, go back to Stockfish 10. If Stockfish 10 fails, show an error.
+    function fallback(key, token) {
+      if (token !== loadToken) return;
+
+      if (key === 'sf10') {
+        document.getElementById('evalText').textContent =
+          'Engine failed to load. Check your internet connection.';
+        return;
+      }
+
+      document.getElementById('engine').value = 'sf10';
+      document.getElementById('status').textContent =
+        'Stockfish 19 could not load on this device, so Stockfish 10 is being used.';
+      loadEngine('sf10');
+    }
+
+    document.getElementById('engine').addEventListener('change', function (e) {
+      loadEngine(e.target.value);
+    });
 
     function onEngineMessage(e) {
       const line = String(e.data);
@@ -499,6 +581,7 @@
     window.addEventListener('resize', function () { board.resize(); });
 
     refresh(false);
+    loadEngine(document.getElementById('engine').value);
   </script>
 </body>
 </html>
