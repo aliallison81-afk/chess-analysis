@@ -126,6 +126,7 @@
       'Missed Win': '#ba68c8'
     };
 
+    // The engine files live in the same folder as this page.
     const ENGINE_BASE = new URL('./', location.href).href;
 
     const ENGINES = {
@@ -142,7 +143,7 @@
 
     const DEPTH = 12;     // lower = faster, especially on a phone
     const NUM_LINES = 8;  // how many candidate moves to show
-    const LOAD_TIMEOUT_MS = 20000;
+    const LOAD_TIMEOUT_MS = 60000;
 
     // ---------- State ----------
     let sanList = [];     // every move played so far, in order
@@ -195,12 +196,14 @@
 
       const info = ENGINES[key];
       const timer = setTimeout(function () {
-        if (token === loadToken && !engineReady) fallback(key, token);
+        if (token === loadToken && !engineReady) {
+          fallback(key, token, 'timed out after ' + (LOAD_TIMEOUT_MS / 1000) + ' seconds');
+        }
       }, LOAD_TIMEOUT_MS);
 
       fetch(info.url)
         .then(function (r) {
-          if (!r.ok) throw new Error('download failed');
+          if (!r.ok) throw new Error('HTTP ' + r.status + ' for ' + info.url);
           return r.text();
         })
         .then(function (src) {
@@ -208,31 +211,33 @@
           const blob = new Blob([info.prelude + src], { type: 'text/javascript' });
           const worker = new Worker(URL.createObjectURL(blob));
           worker.onmessage = onEngineMessage;
-          worker.onerror = function () { clearTimeout(timer); fallback(key, token); };
+          worker.onerror = function (e) {
+            clearTimeout(timer);
+            fallback(key, token, 'worker error: ' + (e.message || 'unknown'));
+          };
           engine = worker;
           worker.postMessage('uci');
           worker.postMessage('setoption name MultiPV value ' + NUM_LINES);
           worker.postMessage('isready');
         })
-        .catch(function () {
+        .catch(function (err) {
           clearTimeout(timer);
-          fallback(key, token);
+          fallback(key, token, String(err));
         });
     }
 
-    // If the newer engine fails, go back to Stockfish 10. If Stockfish 10 fails, show an error.
-    function fallback(key, token) {
+    // If the newer engine fails, go back to Stockfish 10 and show the reason.
+    function fallback(key, token, reason) {
       if (token !== loadToken) return;
 
       if (key === 'sf10') {
-        document.getElementById('evalText').textContent =
-          'Engine failed to load. Check your internet connection.';
+        document.getElementById('evalText').textContent = 'Engine failed to load: ' + reason;
         return;
       }
 
       document.getElementById('engine').value = 'sf10';
       document.getElementById('status').textContent =
-        'Stockfish 19 could not load on this device, so Stockfish 10 is being used.';
+        'Stockfish 19 failed (' + reason + '). Using Stockfish 10.';
       loadEngine('sf10');
     }
 
