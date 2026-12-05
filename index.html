@@ -583,7 +583,7 @@
 
       // Stop short of the square centers so the arrow doesn't cover the pieces.
      const start = { x: a.x, y: a.y };
-      const tip = { x: b.x - ux * sq * 0.3, y: b.y - uy * sq * 0.3 };
+      const tip = { x: b.x, y: b.y };
       const headLen = sq * 0.3;
       const headW = width * 1.6;
       const base = { x: tip.x - ux * headLen, y: tip.y - uy * headLen };
