@@ -76,6 +76,19 @@
       box-sizing: border-box;
     }
     .panel h3 { margin: 0 0 8px; font-size: 15px; color: #aaa; font-weight: normal; }
+    #dropzone {
+      width: 100%;
+      box-sizing: border-box;
+      border: 2px dashed #555;
+      border-radius: 8px;
+      padding: 16px;
+      text-align: center;
+      color: #aaa;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    #dropzone.dragover { border-color: #4fc3f7; color: #eee; }
+    #loadMsg { color: #888; font-size: 13px; margin-top: 8px; min-height: 16px; }
     .cand {
       display: flex;
       align-items: center;
@@ -87,10 +100,15 @@
       margin-bottom: 6px;
     }
     .cand:hover { background: #333; }
-    .cand .san { font-weight: bold; width: 80px; }
+    .cand.current { outline: 1px solid #888; }
+    .cand .san { font-weight: bold; width: 110px; }
     .cand .score { width: 60px; color: #bbb; }
     .badge { padding: 2px 8px; border-radius: 10px; font-size: 13px; color: #111; font-weight: bold; }
     .cand .loss { margin-left: auto; color: #888; font-size: 13px; }
+    #reviewList { max-height: 260px; overflow-y: auto; }
+    #reviewStatus { color: #888; font-size: 13px; margin-bottom: 8px; min-height: 16px; }
+    .extitle { font-weight: bold; font-size: 16px; margin-bottom: 6px; }
+    .exline { margin: 4px 0; color: #ddd; line-height: 1.4; font-size: 14px; }
     #history { line-height: 1.9; min-height: 40px; }
     .ply { cursor: pointer; padding: 1px 3px; border-radius: 4px; }
     .ply.current { background: #444; }
@@ -119,6 +137,13 @@
     <select id="depth"></select>
   </div>
 
+  <div class="panel">
+    <h3>Review a game (drop your .pgn file here)</h3>
+    <div id="dropzone">Drop a .pgn file here, or tap to choose one</div>
+    <input type="file" id="pgnFile" accept=".pgn,.txt" hidden>
+    <div id="loadMsg"></div>
+  </div>
+
   <div class="boardwrap">
     <div id="board"></div>
     <svg id="arrows"></svg>
@@ -139,6 +164,17 @@
   <div class="panel">
     <h3>Your options, ranked (tap one to play it)</h3>
     <div id="candidates"></div>
+  </div>
+
+  <div class="panel" id="explainPanel" style="display:none">
+    <h3>Move feedback</h3>
+    <div id="explain"></div>
+  </div>
+
+  <div class="panel" id="reviewPanel" style="display:none">
+    <h3>Game review (tap a move to jump to it)</h3>
+    <div id="reviewStatus"></div>
+    <div id="reviewList"></div>
   </div>
 
   <div class="panel">
@@ -165,6 +201,19 @@
       'Missed Win': '#ba68c8'
     };
 
+    const LABEL_TEXT = {
+      Best: "The engine's top choice.",
+      Excellent: 'Almost as good as the best move.',
+      Great: 'Strong, but a clearly better option existed.',
+      Good: 'Reasonable, but there was a stronger continuation.',
+      Inaccuracy: 'A small slip that weakens your position.',
+      Mistake: 'A clear error that significantly hurts your position.',
+      Blunder: 'A serious error that likely loses material or the game.',
+      'Missed Win': "You had a winning move available and didn't play it."
+    };
+
+    const PIECE_NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+
     // The engine files live in the same folder as this page.
     const ENGINE_BASE = new URL('./', location.href).href;
 
@@ -180,22 +229,23 @@
     const LOAD_TIMEOUT_MS = 60000;
 
     // Every arrow gets this same width and opacity. Only the color changes.
-    const ARROW_WIDTH_FACTOR = 0.18;  // fraction of a square
+    const ARROW_WIDTH_FACTOR = 0.1;  // fraction of a square
     const ARROW_OPACITY = 0.9;
 
     // ---------- State ----------
-    let sanList = [];     // every move played so far, in order
-    let cursor = 0;       // how many of those moves are on the board right now
+    let sanList = [];          // every move played so far, in order
+    let cursor = 0;            // how many of those moves are on the board right now
     let shownFen = null;
-    let cache = {};       // fen -> engine lines for that position, best first
-    let queue = [];       // fens waiting to be analyzed
+    let cache = {};            // fen -> engine lines for that position, best first
+    let queue = [];            // fens waiting to be analyzed
     let searchingFen = null;
-    let found = {};       // engine lines for the search in progress
+    let found = {};            // engine lines for the search in progress
     let engine = null;
     let engineReady = false;
-    let loadToken = 0;    // changes each time an engine is loaded, so old loads get ignored
-    let stopping = false; // true while a search is being stopped because the depth changed
-    let hintsOn = false;  // hints are off until both players agree to turn them on
+    let loadToken = 0;         // changes each time an engine is loaded, so old loads get ignored
+    let stopping = false;      // true while a search is being stopped because the depth changed
+    let hintsOn = false;       // hints are off until both players agree to turn them on
+    let reviewRequested = false; // true after a PGN file is loaded and reviewed
 
     // ---------- Board ----------
     // The board only flips when the Flip button is pressed. It never changes on its own.
@@ -324,9 +374,82 @@
         engine.postMessage('stop');
       } else {
         analyze(currentFen(), true);
+        if (reviewRequested) startReview();
         redraw();
       }
     });
+
+    // ---------- PGN file loading ----------
+    const dropzone = document.getElementById('dropzone');
+    const pgnFile = document.getElementById('pgnFile');
+
+    function setLoadMsg(text) {
+      document.getElementById('loadMsg').textContent = text;
+    }
+
+    dropzone.addEventListener('click', function () { pgnFile.click(); });
+
+    dropzone.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+
+    dropzone.addEventListener('dragleave', function () {
+      dropzone.classList.remove('dragover');
+    });
+
+    dropzone.addEventListener('drop', function (e) {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files[0]) readPgnFile(e.dataTransfer.files[0]);
+    });
+
+    pgnFile.addEventListener('change', function () {
+      if (pgnFile.files[0]) readPgnFile(pgnFile.files[0]);
+      pgnFile.value = '';   // lets you pick the same file again later
+    });
+
+    function readPgnFile(file) {
+      const reader = new FileReader();
+      reader.onload = function () { loadPgnText(String(reader.result)); };
+      reader.onerror = function () { setLoadMsg('Could not read that file.'); };
+      reader.readAsText(file);
+    }
+
+    function loadPgnText(text) {
+      const game = new Chess();
+      if (!game.load_pgn(text)) {
+        setLoadMsg('Could not read that file. Make sure it is a PGN game.');
+        return;
+      }
+
+      const moves = game.history();
+      if (moves.length === 0) {
+        setLoadMsg('No moves found in that file.');
+        return;
+      }
+
+      const white = (text.match(/\[White "([^"]*)"\]/) || [])[1] || 'White';
+      const black = (text.match(/\[Black "([^"]*)"\]/) || [])[1] || 'Black';
+
+      sanList = moves;
+      cursor = 0;
+      setLoadMsg('Loaded ' + white + ' vs ' + black + ' (' + moves.length + ' moves). Reviewing...');
+      refresh(false);
+      startReview();
+    }
+
+    // Analyze every position in the loaded game. Results go into the cache as they finish.
+    function startReview() {
+      reviewRequested = true;
+      buildPositions().fens.forEach(function (f) { analyze(f, false); });
+      redraw();
+    }
+
+    function clearReview() {
+      reviewRequested = false;
+      setLoadMsg('');
+    }
 
     // ---------- Hints control ----------
     // Hints can't change during a game, so neither player can switch them on or off mid-game.
@@ -372,6 +495,7 @@
 
       if (line === 'readyok') {
         engineReady = true;
+        if (reviewRequested) startReview();
         redraw();
         pump();
         return;
@@ -408,6 +532,7 @@
           searchingFen = null;
           found = {};
           analyze(currentFen(), true);
+          if (reviewRequested) startReview();
           redraw();
           pump();
           return;
@@ -503,24 +628,24 @@
       return classify(Math.max(0, bestCp - cp), false);
     }
 
+    // The mover's score after a move, in centipawns from the mover's point of view.
+    // Returns null if the engine hasn't analyzed that position yet.
+    function moverAfterCp(fenAfter) {
+      const after = new Chess(fenAfter);
+      if (after.in_checkmate()) return 10000;
+      if (after.game_over()) return 0;
+      const lines = cache[fenAfter];
+      if (!lines || lines.length === 0) return null;
+      return -toCp(lines[0].score);
+    }
+
     // Label a move that was actually played, by comparing the position before and after it.
     function labelMove(beforeFen, uci, afterFen) {
       const before = cache[beforeFen];
       if (!before || before.length === 0) return null;
 
-      const after = new Chess(afterFen);
-      let moverAfter;
-
-      if (after.in_checkmate()) {
-        moverAfter = 10000;   // the mover just delivered mate
-      } else if (after.game_over()) {
-        moverAfter = 0;       // a draw
-      } else {
-        const afterLines = cache[afterFen];
-        if (!afterLines || afterLines.length === 0) return null;
-        // The opponent's score is from their point of view, so flip it.
-        moverAfter = -toCp(afterLines[0].score);
-      }
+      const moverAfter = moverAfterCp(afterFen);
+      if (moverAfter === null) return null;
 
       const bestCp = toCp(before[0].score);
       const isBest = before[0].uci === uci;
@@ -552,6 +677,83 @@
       return out;
     }
 
+    // ---------- Game review text ----------
+    function sanFor(fen, uci) {
+      const m = new Chess(fen).move(moveObj(uci));
+      return m ? m.san : uci;
+    }
+
+    // Describes what a move does, like "captures a knight and gives check".
+    function describeMove(fen, uci) {
+      const game = new Chess(fen);
+      const m = game.move(moveObj(uci));
+      if (!m) return '';
+      const parts = [];
+      if (m.captured) parts.push('captures a ' + (PIECE_NAMES[m.captured.toLowerCase()] || 'piece'));
+      if (game.in_checkmate()) parts.push('delivers checkmate');
+      else if (game.in_check()) parts.push('gives check');
+      return parts.join(' and ');
+    }
+
+    // Builds the feedback text for one move in the loaded game.
+    function explainPly(ply, fens, ucis) {
+      const fenBefore = fens[ply - 1];
+      const fenAfter = fens[ply];
+      const uci = ucis[ply - 1];
+      const played = sanList[ply - 1];
+      const moveNo = Math.ceil(ply / 2);
+      const dots = ply % 2 === 1 ? '.' : '...';
+      const titleBase = moveNo + dots + ' ' + played;
+
+      const before = cache[fenBefore];
+      const after = cache[fenAfter];
+      const label = labelMove(fenBefore, uci, fenAfter);
+      const moverAfter = moverAfterCp(fenAfter);
+
+      if (!before || before.length === 0 || !label || moverAfter === null) {
+        return { title: titleBase, label: null, lines: ['Waiting for the engine to analyze this move...'] };
+      }
+
+      const bestUci = before[0].uci;
+      const isBest = bestUci === uci;
+      const bestCp = toCp(before[0].score);
+      const loss = Math.max(0, bestCp - moverAfter);
+
+      const title = titleBase + ' - ' + label +
+        (!isBest && loss > 0 ? ' (lost ' + (loss / 100).toFixed(2) + ' pawns)' : '');
+      const lines = [LABEL_TEXT[label]];
+
+      if (isBest) {
+        const d = describeMove(fenBefore, uci);
+        if (d) lines.push('Your move ' + d + '.');
+      } else {
+        const bestSan = sanFor(fenBefore, bestUci);
+        const d = describeMove(fenBefore, bestUci);
+        lines.push('Better move: ' + bestSan + (d ? ' (' + d + ')' : '') + '.');
+      }
+
+      // A forced mate was available, and this move gives it up.
+      if (!isBest && before[0].score.type === 'mate' && before[0].score.value > 0) {
+        lines.push('You had a forced checkmate in ' + before[0].score.value + ' and this move gives it up.');
+      }
+
+      // Consequences of a bad move, judged by the engine's best reply.
+      if (!isBest && (label === 'Inaccuracy' || label === 'Mistake' || label === 'Blunder') && after && after.length) {
+        const top = after[0];
+        if (top.score.type === 'mate' && top.score.value > 0) {
+          lines.push('It allows your opponent a forced checkmate in ' + top.score.value + '.');
+        } else {
+          const reply = new Chess(fenAfter).move(moveObj(top.uci));
+          if (reply && reply.captured) {
+            lines.push('It lets your opponent capture your ' +
+              (PIECE_NAMES[reply.captured.toLowerCase()] || 'piece') + ' on ' + reply.to + '.');
+          }
+        }
+      }
+
+      return { title: title, label: label, lines: lines };
+    }
+
     // ---------- Board arrows ----------
     function svgEl(name, attrs) {
       const el = document.createElementNS('http://www.w3.org/2000/svg', name);
@@ -581,8 +783,8 @@
 
       const width = sq * ARROW_WIDTH_FACTOR;
 
-      // Stop short of the square centers so the arrow doesn't cover the pieces.
-     const start = { x: a.x, y: a.y };
+      // The arrow starts at the piece's square center and ends at the destination center.
+      const start = { x: a.x, y: a.y };
       const tip = { x: b.x, y: b.y };
       const headLen = sq * 0.3;
       const headW = width * 1.6;
@@ -603,12 +805,12 @@
       }));
     }
 
-    // Draws an arrow for each engine option when hints are on. Clears them otherwise.
+    // Draws an arrow for each engine option when hints or review are on. Clears them otherwise.
     function drawArrows() {
       const svg = document.getElementById('arrows');
       svg.textContent = '';
 
-      if (!hintsOn || !shownFen) return;
+      if ((!hintsOn && !reviewRequested) || !shownFen) return;
 
       const cands = getCandidates(shownFen);
       if (cands.length === 0) return;
@@ -661,6 +863,7 @@
       const move = game.move({ from: from, to: to, promotion: promo });
       if (!move) return false;
 
+      clearReview();   // a new move means the loaded game no longer matches the board
       sanList = sanList.slice(0, cursor);
       sanList.push(move.san);
       cursor = sanList.length;
@@ -697,6 +900,8 @@
       drawAnalysis(shownFen);
       drawArrows();
       updateHintControl();
+      renderReview();
+      renderExplain();
     }
 
     function drawHistory(fens, ucis) {
@@ -713,8 +918,8 @@
           box.appendChild(document.createTextNode(Math.ceil(i / 2) + '. '));
         }
 
-        // Move ratings only show when hints are on.
-        const label = hintsOn ? labelMove(fens[i - 1], ucis[i - 1], fens[i]) : null;
+        // Move ratings show when hints are on or when a game is being reviewed.
+        const label = (hintsOn || reviewRequested) ? labelMove(fens[i - 1], ucis[i - 1], fens[i]) : null;
         const span = document.createElement('span');
         span.className = 'ply';
         if (i === cursor) span.classList.add('current');
@@ -750,7 +955,7 @@
         return;
       }
 
-      if (!hintsOn) {
+      if (!hintsOn && !reviewRequested) {
         evalText.textContent = 'Hints are off';
         bar.style.width = '50%';
         return;
@@ -803,8 +1008,82 @@
       return row;
     }
 
+    // Shows the list of every move in the loaded game with its label.
+    function renderReview() {
+      const panel = document.getElementById('reviewPanel');
+      if (!reviewRequested) {
+        panel.style.display = 'none';
+        return;
+      }
+      panel.style.display = 'block';
+
+      const pos = buildPositions();
+      let done = 0;
+      pos.fens.forEach(function (f) { if (cache[f]) done++; });
+      document.getElementById('reviewStatus').textContent = done >= pos.fens.length
+        ? 'Review complete. Tap any move for feedback.'
+        : 'Reviewing... ' + done + ' of ' + pos.fens.length + ' positions analyzed.';
+
+      const list = document.getElementById('reviewList');
+      list.textContent = '';
+      for (let i = 1; i <= sanList.length; i++) {
+        const label = labelMove(pos.fens[i - 1], pos.ucis[i - 1], pos.fens[i]);
+        const row = document.createElement('div');
+        row.className = 'cand' + (i === cursor ? ' current' : '');
+        row.addEventListener('click', function () { goTo(i); });
+
+        const name = document.createElement('span');
+        name.className = 'san';
+        name.textContent = (i % 2 === 1 ? Math.ceil(i / 2) + '. ' : Math.ceil(i / 2) + '... ') + sanList[i - 1];
+
+        const badge = document.createElement('span');
+        badge.className = 'badge';
+        badge.textContent = label || '...';
+        badge.style.background = label ? LABEL_COLORS[label] : '#555';
+        if (!label) badge.style.color = '#eee';
+
+        row.append(name, badge);
+        list.appendChild(row);
+      }
+    }
+
+    // Shows the written feedback for the move on the board.
+    function renderExplain() {
+      const panel = document.getElementById('explainPanel');
+      if (!reviewRequested) {
+        panel.style.display = 'none';
+        return;
+      }
+      panel.style.display = 'block';
+
+      const box = document.getElementById('explain');
+      box.textContent = '';
+
+      if (cursor === 0) {
+        box.textContent = 'Starting position. Press Forward or tap a move to see feedback.';
+        return;
+      }
+
+      const pos = buildPositions();
+      const ex = explainPly(cursor, pos.fens, pos.ucis);
+
+      const title = document.createElement('div');
+      title.className = 'extitle';
+      title.textContent = ex.title;
+      if (ex.label) title.style.color = LABEL_COLORS[ex.label];
+      box.appendChild(title);
+
+      ex.lines.forEach(function (text) {
+        const line = document.createElement('div');
+        line.className = 'exline';
+        line.textContent = text;
+        box.appendChild(line);
+      });
+    }
+
     // ---------- Buttons and keyboard ----------
     document.getElementById('reset').addEventListener('click', function () {
+      clearReview();
       sanList = [];
       cursor = 0;
       refresh(true);
