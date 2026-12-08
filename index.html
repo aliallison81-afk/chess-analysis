@@ -107,6 +107,7 @@
     .cand .loss { margin-left: auto; color: #888; font-size: 13px; }
     #reviewList { max-height: 260px; overflow-y: auto; }
     #reviewStatus { color: #888; font-size: 13px; margin-bottom: 8px; min-height: 16px; }
+    #accuracy { font-weight: bold; font-size: 15px; margin-bottom: 8px; }
     .extitle { font-weight: bold; font-size: 16px; margin-bottom: 6px; }
     .exline { margin: 4px 0; color: #ddd; line-height: 1.4; font-size: 14px; }
     #history { line-height: 1.9; min-height: 40px; }
@@ -174,6 +175,7 @@
   <div class="panel" id="reviewPanel" style="display:none">
     <h3>Game review (tap a move to jump to it)</h3>
     <div id="reviewStatus"></div>
+    <div id="accuracy"></div>
     <div id="reviewList"></div>
   </div>
 
@@ -677,6 +679,54 @@
       return out;
     }
 
+    // ---------- Accuracy ----------
+    // Based on the Lichess accuracy formula. Chess.com's exact formula isn't public,
+    // so these numbers are close to chess.com's but not identical.
+    function winPercent(cp) {
+      return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1);
+    }
+
+    function moveAccuracy(winBefore, winAfter) {
+      const drop = Math.max(0, winBefore - winAfter);
+      const acc = 103.1668 * Math.exp(-0.04354 * drop) - 3.1669;
+      return Math.min(100, Math.max(0, acc));
+    }
+
+    // Returns { white, black } averages, or null if some moves haven't been analyzed yet.
+    function computeAccuracy() {
+      const pos = buildPositions();
+      const sums = { w: [], b: [] };
+
+      for (let i = 1; i < pos.fens.length; i++) {
+        const before = cache[pos.fens[i - 1]];
+        const moverAfter = moverAfterCp(pos.fens[i]);
+        if (!before || before.length === 0 || moverAfter === null) return null;
+
+        const mover = pos.fens[i - 1].split(' ')[1]; // 'w' or 'b'
+        const winBefore = winPercent(toCp(before[0].score));
+        const winAfter = winPercent(moverAfter);
+        sums[mover].push(moveAccuracy(winBefore, winAfter));
+      }
+
+      const avg = function (arr) {
+        return arr.length ? arr.reduce(function (a, b) { return a + b; }, 0) / arr.length : null;
+      };
+      return { white: avg(sums.w), black: avg(sums.b) };
+    }
+
+    function renderAccuracy() {
+      const box = document.getElementById('accuracy');
+      const acc = computeAccuracy();
+
+      if (!acc) {
+        box.textContent = 'Accuracy will appear when every move is analyzed.';
+        return;
+      }
+
+      const fmt = function (v) { return v === null ? '-' : v.toFixed(1) + '%'; };
+      box.textContent = 'Accuracy: White ' + fmt(acc.white) + '   Black ' + fmt(acc.black);
+    }
+
     // ---------- Game review text ----------
     function sanFor(fen, uci) {
       const m = new Chess(fen).move(moveObj(uci));
@@ -1023,6 +1073,8 @@
       document.getElementById('reviewStatus').textContent = done >= pos.fens.length
         ? 'Review complete. Tap any move for feedback.'
         : 'Reviewing... ' + done + ' of ' + pos.fens.length + ' positions analyzed.';
+
+      renderAccuracy();
 
       const list = document.getElementById('reviewList');
       list.textContent = '';
